@@ -1,14 +1,14 @@
 // ==UserScript==
 // @name         Triage
 // @namespace    https://github.com/NASIRCISSISTIC/chatgpt-triage
-// @version      1.1.0
+// @version      1.1.1
 // @description  Bulk delete, archive, rename and move your ChatGPT chats into projects without the "Too many requests" lockout. Read each chat first, queue your changes, and let them run at a safe pace.
 // @author       Nasir Yar Khan
 // @license      MIT
 // @homepageURL  https://github.com/NASIRCISSISTIC/chatgpt-triage
 // @supportURL   https://github.com/NASIRCISSISTIC/chatgpt-triage/issues
-// @updateURL    https://raw.githubusercontent.com/NASIRCISSISTIC/chatgpt-triage/main/chatgpt-triage.user.js
-// @downloadURL  https://raw.githubusercontent.com/NASIRCISSISTIC/chatgpt-triage/main/chatgpt-triage.user.js
+// @updateURL    https://raw.githubusercontent.com/kernaxis/chatgpt-triage/main/chatgpt-triage.user.js
+// @downloadURL  https://raw.githubusercontent.com/kernaxis/chatgpt-triage/main/chatgpt-triage.user.js
 // @match        https://chatgpt.com/*
 // @grant        none
 // @run-at       document-idle
@@ -43,7 +43,7 @@
 
   // One source for the version: the @version line above, which a userscript manager passes in as GM_info.
   // Pasted into the console there's no GM_info, so it falls back to this copy.
-  const VERSION = (typeof GM_info !== "undefined" && GM_info.script && GM_info.script.version) || "1.1.0";
+  const VERSION = (typeof GM_info !== "undefined" && GM_info.script && GM_info.script.version) || "1.1.1";
   const APP = "chatgpt-triage";
   const HOMEPAGE = "https://github.com/NASIRCISSISTIC/chatgpt-triage";
   // The demo page and the test harness set this to speed up waits. chatgpt.com never does.
@@ -698,7 +698,7 @@
         .sort((a, b) => (order.has(a.id) ? order.get(a.id) : 1e9) - (order.has(b.id) ? order.get(b.id) : 1e9));
     },
 
-    start({ backup }) {
+    start({ backup, deleteFiles }) {
       const jobs = this.buildJobs();
       if (!jobs.length) return;
       const wantBackup = backup && jobs.some((j) => j.action === "delete");
@@ -706,6 +706,7 @@
         id: now().toString(36),
         status: wantBackup ? "backup" : "running",
         phase: wantBackup ? "backup" : "write",
+        deleteFiles,
         jobs,
         i: 0,
         results: [],
@@ -831,7 +832,7 @@
           r.current = job.id;
           ui.renderRun(true);
           try {
-            await writeChange(job);
+            await writeChange(job, r.deleteFiles);
             r.lastWriteAt = now();
             applyLocally(job);
             this.record(job, "done");
@@ -1056,7 +1057,7 @@
     }
   }
 
-  function writeChange(job) {
+  function writeChange(job, deleteFiles) {
     const body = {
       delete: { is_visible: false },
       archive: { is_archived: true },
@@ -1066,7 +1067,12 @@
       move: { gizmo_id: job.project || "" },
     }[job.action];
     if (!body) return Promise.reject(new TriageError("http", `Unknown action ${job.action}.`));
-    return Api.request("PATCH", `/backend-api/conversation/${encodeURIComponent(job.id)}`, { body });
+    let path = `/backend-api/conversation/${encodeURIComponent(job.id)}`;
+    // Older runs have no recorded choice: retain their original request behavior.
+    if (job.action === "delete" && typeof deleteFiles === "boolean") {
+      path += `?delete_generated_artifacts=${deleteFiles}&delete_uploaded_artifacts=${deleteFiles}`;
+    }
+    return Api.request("PATCH", path, { body });
   }
 
   function applyLocally(job) {
@@ -3522,6 +3528,8 @@
     review.open = n.delete > 0;
     const backup = h("input", { type: "checkbox" });
     backup.checked = Store.data.settings.backup;
+    const deleteFiles = h("input", { type: "checkbox" });
+    deleteFiles.checked = true;
     const typed = h("input", { type: "text", placeholder: String(n.delete), "aria-label": "Type the number of chats to delete" });
     const body = [
       h("div", { class: "table" }, rows),
@@ -3530,6 +3538,7 @@
       h("p", { class: "hint" }, "If ChatGPT says \"too many requests\", Triage waits as long as it asks and carries on by itself."),
     ];
     if (n.delete) body.push(check(backup, `Back up the ${plural(n.delete, "chat")} being deleted first`, "Saves one Markdown file. Deleting starts once you've saved it, and a chat that can't be backed up isn't deleted."));
+    if (n.delete) body.push(check(deleteFiles, "Supprimer également les fichiers importés ou créés dans ce chat ?"));
     if (n.delete >= CFG.typeToConfirm) body.push(h("div", { class: "lbl" }, `Type ${n.delete} to Confirm`), typed);
     body.push(h("p", { class: "hint", style: "margin-top:16px" }, "Close other ChatGPT tabs and the desktop app while this runs. They share the same limit."));
     const box = modal("Run the Queue?", body, [
@@ -3537,7 +3546,7 @@
       [`Run ${jobs.length} ${jobs.length === 1 ? "Change" : "Changes"}`, "primary", () => {
         Store.data.settings.backup = backup.checked;
         Store.save();
-        Runner.start({ backup: backup.checked });
+        Runner.start({ backup: backup.checked, deleteFiles: deleteFiles.checked });
         ui.renderAll();
       }],
     ]);
@@ -3746,3 +3755,4 @@
   // Pasted into the console: open right away. As a userscript: wait for a click.
   if (!IS_USERSCRIPT) ui.open();
 })();
+
